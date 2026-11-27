@@ -327,6 +327,7 @@ var cachedElements;
 // Only allow rotation if no movieclip with a filter was baked
 // For accuracy reasons
 var bakedAFilter;
+var bakedFrameFilters;
 
 _main();
 
@@ -359,6 +360,7 @@ function initVars()
 	bakedTweenedFilters = {};
 
 	bakedAFilter = false;
+	bakedFrameFilters = [];
 }
 
 function exportAtlas(symbolNames)
@@ -451,6 +453,8 @@ function exportAtlas(symbolNames)
 	TEMP_LAYER.layerType = "normal";
 	TEMP_TIMELINE.currentLayer = 0;
 
+	var tempSymbols = [];
+
 	var i = 0;
 	while (i < frameQueue.length)
 	{
@@ -468,31 +472,59 @@ function exportAtlas(symbolNames)
 
 		var selection = new Array();
 		var frameFilters = new Array();
-		var foundFrameFilters = new Array();
 
 		// Remove frame filters (only from Animate 2020 upwards)
 		if (flversion >= 20)
 		{
-			foundFrameFilters = getFrameFilters(TEMP_LAYER, i);
-			if (TEMP_LAYER.setBlendModeAtFrame != null)
-				TEMP_LAYER.setBlendModeAtFrame(i, "normal");
-			if (foundFrameFilters.length > 0) {
-				if (!bakedFilters) {
-					TEMP_LAYER.setFiltersAtFrame(i, new Array(0));
+			var foundFrameFilters = getFrameFilters(TEMP_LAYER, i);
+			var cleanupFrameFilters = false;
+
+			forEachFilter(foundFrameFilters, function (filter) {
+				if (filter.name == "blurFilter") {
+					cleanupFrameFilters = true;
 				}
-				else if (frame.elements.length == 1 && frame.elements[0].symbolType == "movie clip") {
-					var applyFilters = new Array();
-					var fi = 0;
-					while (fi < foundFrameFilters.length) {
-						var filter = foundFrameFilters[fi++];
-						if (filter.name == "blurFilter")
-							frameFilters.push(filter)
-						else
-							applyFilters.push(filter);
+			});	
+
+			if (cleanupFrameFilters)
+			{
+				TEMP_LAYER.setFiltersAtFrame(i, new Array(0));
+				frameFilters = foundFrameFilters;
+
+				var tempItemID = "__BTA_TEMP_FRAMEFILTER_" + tempSymbols.length;
+				var tempItem = initBtaItem(tempItemID);
+				tempSymbols.push(tempItemID);
+
+				TEMP_TIMELINE.copyFrames(i);
+				tempItem.timeline.pasteFrames(0);
+				TEMP_TIMELINE.clearFrames(i);
+
+				lib.addItemToDocument({x: 0.0, y: 0.0}, tempItemID);
+				frame = TEMP_LAYER.frames[i];
+				elemIndices = [0];
+
+				var filterSymbol = frame.elements[0];
+				filterSymbol.symbolType = "movie clip"
+			}
+			else // skip frame cleanup for filtered frames because it already does that up there lol
+			{
+				if (TEMP_LAYER.setColorTransformAtFrame != null) {
+					var color = TEMP_LAYER.getColorTransformAtFrame(i);
+					if ((color.colorAlphaPercent != 100 || color.colorRedPercent != 100 ||color.colorGreenPercent != 100 ||color.colorBluePercent != 100) ||
+						color.colorAlphaAmount != 0 || color.colorRedAmount != 0 ||color.colorGreenAmount != 0 ||color.colorBlueAmount != 0)
+					{
+						TEMP_LAYER.setColorTransformAtFrame(i, {
+							mode: "none",
+							colorAlphaPercent:100, colorRedPercent:100, colorGreenPercent:100, colorBluePercent:100,
+							colorAlphaAmount:0, colorRedAmount:0, colorGreenAmount:0, colorBlueAmount:0
+						});	
 					}
-					TEMP_LAYER.setFiltersAtFrame(i, applyFilters);
+				}
+
+				if (TEMP_LAYER.setBlendModeAtFrame != null) {
+					TEMP_LAYER.setBlendModeAtFrame(i, "normal");
 				}
 			}
+
 		}
 
 		var e = 0;
@@ -555,6 +587,12 @@ function exportAtlas(symbolNames)
 			}
 
 			e++;
+		}
+
+		// push frame filters found bounds to queue to fix the spritemap later
+		// adobe animate likes to make me suffer and export frames like absolute dogshit
+		if (frameFilters.length > 0) {
+			bakedFrameFilters[i] = getElementRect(filterSymbol, null, true, null, {x: scaleX, y:scaleY});
 		}
 
 		if (selection.length > 0)
@@ -811,6 +849,11 @@ function exportAtlas(symbolNames)
 	if (tmpSymbol)
 		lib.deleteItem(symbol.name);
 
+	var ts = 0;
+	while (ts < tempSymbols.length) {
+		lib.deleteItem(tempSymbols[ts++]);
+	}
+
 	trace("Exported to folder: " + uriToPlatformPath(path));
 }
 
@@ -975,8 +1018,25 @@ function exportSpritemap(id, exportPath, smData, index)
 			if (Math.abs(diffW) <= 2)
 				x -= diffW;
 		}
-		
+
+		var frameFilterBounds = bakedFrameFilters[name];
+		if (frameFilterBounds != null) {
+
+			var filterWidth = Math.round(frameFilterBounds.right - frameFilterBounds.left);
+			var filterHeight = Math.round(frameFilterBounds.bottom - frameFilterBounds.top);
+
+			if (w >= (filterWidth * 2)) {
+				x += Math.round((w-filterWidth)/2);
+				w = filterWidth;
+			}
+			if (h >= (filterHeight * 2)) {
+				y += Math.round((h-filterHeight)/2);
+				h = filterHeight;
+			}
+		}
+
 		// expand frame to reduce sharp edges
+		// TODO: replace with a frameoffset value
 		x -= 1; y -= 1;
 		w += 2; h += 2;
 		
@@ -2161,12 +2221,15 @@ function getObjectSpaceBounds(element) {
 	}
 }
 
-function getElementRect(element, overrideFilters, includeFilters, frameIndexOffset)
+function getElementRect(element, overrideFilters, includeFilters, frameIndexOffset, scale)
 {
 	var minX = Number.POSITIVE_INFINITY;
 	var minY = Number.POSITIVE_INFINITY;
 	var maxX = Number.NEGATIVE_INFINITY;
 	var maxY = Number.NEGATIVE_INFINITY;
+
+	if (scale == null)
+		scale = {x: 1, y: 1}
 
 	if (frameIndexOffset == null)
 		frameIndexOffset = 0;
@@ -2259,10 +2322,10 @@ function getElementRect(element, overrideFilters, includeFilters, frameIndexOffs
 	}
 
 	var bounds = {
-		left: minX,
-		top: minY,
-		right: maxX,
-		bottom: maxY
+		left: minX*scale.x,
+		top: minY*scale.y,
+		right: maxX*scale.x,
+		bottom: maxY*scale.y
 	}
 
 	if (includeFilters)
