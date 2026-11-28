@@ -968,6 +968,7 @@ function getFlashVersionName() {
 		case 22: return "Adobe Animate 22";
 		case 23: return "Adobe Animate 23";
 		case 24: return "Adobe Animate 24";
+		case 27: return "Adobe Animate 27"; // fuck this one for using ai
     }
     return "fl" + String(flversion);
 }
