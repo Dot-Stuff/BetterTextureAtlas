@@ -3109,7 +3109,7 @@ function xmlNode(xml)
 
 	var at = 0;
 	var attributes = xml.attributes();
-	while (at < atrib.length())
+	while (at < attributes.length())
 	{
 		var attribute = attributes[at++];
 		obj[attribute.name()] = attribute.toString();
